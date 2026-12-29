@@ -14,8 +14,6 @@ GRANT CONNECT ON DATABASE analytics TO app_user;
 GRANT CONNECT ON DATABASE analytics TO superset_reader;
 GRANT USAGE ON SCHEMA public TO app_user, superset_reader;
 
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
 CREATE TABLE tenants (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name        TEXT NOT NULL UNIQUE,
@@ -77,7 +75,9 @@ CREATE INDEX idx_mv_daily_sales_tenant_date
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_user;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_user;
-GRANT SELECT ON mv_daily_sales TO app_user, superset_reader;
+-- Materialized views cannot have RLS, so app_user reads the filtered daily_sales view (02_rls.sql).
+REVOKE ALL ON mv_daily_sales FROM app_user;
+GRANT SELECT ON mv_daily_sales TO superset_reader;
 
 CREATE OR REPLACE FUNCTION refresh_daily_sales() RETURNS void AS $$
 BEGIN

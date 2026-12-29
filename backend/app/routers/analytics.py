@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 
+from app.cache import cached, invalidate
 from app.deps import AdminEditor, AdminUser, CurrentUser, RLSSession
 from app.schemas import DailyRevenuePoint, ProductRankRow, TenantComparisonRow
 
@@ -18,7 +19,7 @@ def daily_revenue(payload: CurrentUser, db: RLSSession, days: int = 30) -> list[
                 SUM(revenue)::float AS revenue,
                 SUM(units_sold)::int AS units_sold,
                 SUM(order_count)::int AS order_count
-            FROM mv_daily_sales
+            FROM daily_sales
             WHERE tenant_id = CAST(:tenant_id AS uuid)
               AND sale_date >= (CURRENT_DATE - CAST(:days AS int))
             GROUP BY sale_date
@@ -38,14 +39,13 @@ def daily_revenue(payload: CurrentUser, db: RLSSession, days: int = 30) -> list[
         SELECT * FROM windowed ORDER BY sale_date
         """
     )
-    rows = db.execute(
-        sql,
-        {
-            "tenant_id": payload.tenant_id,
-            "days": max(1, min(days, 365)),
-        },
-    ).mappings().all()
-    return [DailyRevenuePoint(**dict(r)) for r in rows]
+    days = max(1, min(days, 365))
+    params = {"tenant_id": payload.tenant_id, "days": days}
+    return cached(
+        payload.tenant_id,
+        f"daily-revenue:{days}",
+        lambda: [DailyRevenuePoint(**r) for r in db.execute(sql, params).mappings()],
+    )
 
 
 @router.get("/product-ranks", response_model=list[ProductRankRow])
@@ -60,7 +60,7 @@ def product_ranks(payload: CurrentUser, db: RLSSession, limit: int = 10) -> list
                 SUM(revenue)::float AS revenue,
                 SUM(units_sold)::int AS units_sold,
                 RANK() OVER (ORDER BY SUM(revenue) DESC) AS rank_in_tenant
-            FROM mv_daily_sales
+            FROM daily_sales
             WHERE tenant_id = CAST(:tenant_id AS uuid)
             GROUP BY product_name, category
         )
@@ -69,11 +69,13 @@ def product_ranks(payload: CurrentUser, db: RLSSession, limit: int = 10) -> list
         ORDER BY rank_in_tenant
         """
     )
-    rows = db.execute(
-        sql,
-        {"tenant_id": payload.tenant_id, "limit": max(1, min(limit, 50))},
-    ).mappings().all()
-    return [ProductRankRow(**dict(r)) for r in rows]
+    limit = max(1, min(limit, 50))
+    params = {"tenant_id": payload.tenant_id, "limit": limit}
+    return cached(
+        payload.tenant_id,
+        f"product-ranks:{limit}",
+        lambda: [ProductRankRow(**r) for r in db.execute(sql, params).mappings()],
+    )
 
 
 @router.get("/tenant-comparison", response_model=list[TenantComparisonRow])
@@ -91,16 +93,21 @@ def tenant_comparison(payload: AdminUser, db: RLSSession) -> list[TenantComparis
             COALESCE(SUM(m.units_sold), 0)::int AS units_sold,
             COALESCE(SUM(m.order_count), 0)::int AS order_count
         FROM tenants t
-        LEFT JOIN mv_daily_sales m ON m.tenant_id = t.id
+        LEFT JOIN daily_sales m ON m.tenant_id = t.id
         GROUP BY t.id, t.name
         ORDER BY revenue DESC
         """
     )
-    rows = db.execute(sql).mappings().all()
-    return [TenantComparisonRow(**dict(r)) for r in rows]
+    return cached(
+        "platform",
+        "tenant-comparison",
+        lambda: [TenantComparisonRow(**r) for r in db.execute(sql).mappings()],
+    )
 
 
 @router.post("/refresh-materialized-view")
 def refresh_mv(payload: AdminEditor, db: RLSSession) -> dict[str, str]:
     db.execute(text("SELECT refresh_daily_sales()"))
+    db.commit()  # publish the new rows before dropping the cached ones
+    invalidate()
     return {"status": "refreshed"}

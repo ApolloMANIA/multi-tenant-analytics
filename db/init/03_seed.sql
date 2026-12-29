@@ -82,4 +82,20 @@ SELECT
     'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
 FROM generate_series(1, 100) AS s(i);
 
+-- 18 more tenants with an admin and 5,600 sales each: 20 tenants and 100k+ sales in total.
+INSERT INTO tenants (name, slug)
+SELECT 'Tenant ' || n, 'tenant' || n FROM generate_series(3, 20) AS n;
+
+INSERT INTO users (tenant_id, email, full_name, hashed_password, role)
+SELECT id, 'admin@' || slug || '.local', name || ' Admin',
+       '$2b$12$QPQxWS75XIhztFA35snsEeCGPetgpAw7aht4rpucIr5oKW5bk1uDC', 'admin'
+FROM tenants WHERE slug LIKE 'tenant%';
+
+INSERT INTO sales (tenant_id, product_name, category, quantity, unit_price, sold_at)
+SELECT t.id, t.name || ' Product ' || (i % 20), 'Category ' || (i % 4), 1 + (i % 8), 10 + (i % 20) * 5,
+       date_trunc('day', now()) - ((i % 365) || ' days')::interval
+FROM tenants t, generate_series(1, 5600) AS s(i)
+WHERE t.slug LIKE 'tenant%';
+
 REFRESH MATERIALIZED VIEW mv_daily_sales;
+ANALYZE;
