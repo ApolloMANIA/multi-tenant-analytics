@@ -131,20 +131,15 @@ RETURNS TABLE (
     LIMIT 1;
 $$ LANGUAGE sql SECURITY DEFINER SET search_path = public;
 
-CREATE OR REPLACE FUNCTION lookup_tenant_by_slug(p_slug TEXT)
-RETURNS TABLE (
-    id UUID,
-    name TEXT,
-    slug TEXT
-) AS $$
-    SELECT t.id, t.name, t.slug
-    FROM tenants t
-    WHERE t.slug = p_slug
-    LIMIT 1;
-$$ LANGUAGE sql SECURITY DEFINER SET search_path = public;
-
 GRANT EXECUTE ON FUNCTION lookup_user_by_email(TEXT) TO app_user;
-GRANT EXECUTE ON FUNCTION lookup_tenant_by_slug(TEXT) TO app_user;
 GRANT EXECUTE ON FUNCTION current_tenant_id() TO app_user, superset_reader;
 GRANT EXECUTE ON FUNCTION is_platform_admin() TO app_user, superset_reader;
 GRANT EXECUTE ON FUNCTION current_app_role() TO app_user, superset_reader;
+
+-- Tenant-filtered access to the daily aggregates, enforced here because RLS cannot cover them.
+CREATE VIEW daily_sales WITH (security_barrier) AS
+SELECT * FROM mv_daily_sales
+WHERE is_platform_admin() OR tenant_id = current_tenant_id();
+
+REVOKE ALL ON daily_sales FROM app_user, superset_reader;
+GRANT SELECT ON daily_sales TO app_user;

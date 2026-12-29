@@ -8,8 +8,8 @@
 
 | Area | What you get |
 |------|----------------|
-| **Security** | JWT roles + PostgreSQL RLS on every tenant-scoped table |
-| **Analytics** | Materialized view + window functions (`LAG`, running totals, `RANK`) |
+| **Security** | JWT roles + PostgreSQL RLS on every tenant table, and a tenant-filtered view over the aggregates |
+| **Analytics** | Materialized view + window functions (`LAG`, running totals, `RANK`), cached in Redis per tenant |
 | **API** | FastAPI + SQLAlchemy with OpenAPI docs |
 | **UI** | React (Vite) dashboard with Recharts |
 | **BI** | Apache Superset on a read-only Postgres role |
@@ -20,7 +20,7 @@
 ## Architecture
 
 ```text
-Browser → React (nginx) → FastAPI → PostgreSQL (RLS)
+Browser → React (nginx) → FastAPI → Redis (cache) → PostgreSQL (RLS)
                 ↘                ↗
                  Apache Superset (read-only role)
 ```
@@ -28,7 +28,8 @@ Browser → React (nginx) → FastAPI → PostgreSQL (RLS)
 1. Sign-in issues a JWT carrying `tenant_id`, `role`, and `is_platform_admin`
 2. Each API request sets session GUCs (`app.current_tenant`, `app.current_role`, …) with `SET LOCAL`
 3. RLS policies isolate `tenants`, `users`, and `sales` — even if application checks regress
-4. Reporting reads `mv_daily_sales` with window functions for trends and rankings
+4. Reporting reads `daily_sales`, a view that filters `mv_daily_sales` by the same session settings (Postgres has no RLS for materialized views; the API role cannot read the unfiltered one)
+5. Analytics responses are cached in Redis under the tenant ID and dropped when the materialized view is refreshed
 
 ---
 
@@ -79,6 +80,7 @@ Password for every user: **`password123`**
 | `admin@acme.local` | Acme admin | Acme only |
 | `editor@acme.local` | Acme editor | Acme read + write |
 | `viewer@acme.local` | Acme viewer | Acme read-only |
+| `admin@tenant3.local` … `admin@tenant20.local` | Tenant admin | Own tenant only (5,600 sales each) |
 | `admin@globex.local` | Globex admin | Globex only |
 | `viewer@globex.local` | Globex viewer | Globex read-only |
 
@@ -92,6 +94,7 @@ Password for every user: **`password123`**
 |--------|------|--------|
 | `POST` | `/api/auth/login` | Issue JWT |
 | `GET` | `/api/auth/me` | Current user |
+| `POST` | `/api/auth/register` | Admins only; adds a user to their own tenant |
 | `GET` | `/api/sales` | Tenant-scoped via RLS |
 | `POST` | `/api/sales` | Admin / editor only |
 | `GET` | `/api/analytics/daily-revenue` | `LAG` + running total |
@@ -109,7 +112,7 @@ Compose registers the analytics Postgres connection on startup (`Analytics` → 
 
 1. Open http://localhost:8088 — login `admin` / `admin`
 2. **Settings → Database connections** — you should already see **Analytics**
-3. Chart `mv_daily_sales` and `sales` (revenue over time, top products)
+3. Chart `mv_daily_sales` (revenue over time, top products). This connection sees every tenant, so keep Superset internal
 
 Override the URI with `ANALYTICS_SQLALCHEMY_URI` in Compose if needed.
 
@@ -145,6 +148,19 @@ cd frontend && npm install && npm run dev
 ```
 
 Copy `.env.example` for optional overrides.
+
+---
+
+## Tests
+
+They run the real `db/init` scripts on a temporary Postgres, so Docker is not needed (Python 3.12):
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest --cov=app
+PYTHONPATH=. python tests/benchmark.py
+```
 
 ---
 
