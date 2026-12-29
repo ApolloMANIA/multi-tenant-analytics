@@ -47,7 +47,7 @@ class RegisterRequest(BaseModel):
     email: EmailAddress
     password: str = Field(min_length=8)
     full_name: str
-    tenant_slug: str
+    tenant_slug: str | None = None
     role: UserRole = UserRole.viewer
 
 

@@ -22,3 +22,5 @@ frontend/dist/
 superset_home/
 redis_data/
 postgres_data/
+.coverage
+.pytest_cache/

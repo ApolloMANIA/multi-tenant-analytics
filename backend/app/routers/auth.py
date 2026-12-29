@@ -1,17 +1,16 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import (
-    apply_rls_context,
     create_access_token,
     hash_password,
     lookup_user_row,
     verify_password,
 )
-from app.database import SessionLocal, get_db
+from app.database import get_db
 from app.deps import AdminUser, CurrentUser, RLSSession
 from app.models import Tenant, User
 from app.schemas import LoginRequest, RegisterRequest, TenantOut, Token, UserOut
@@ -39,37 +38,31 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> Token:
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-def register(body: RegisterRequest) -> UserOut:
-    """Register a user into an existing tenant (demo onboarding)."""
-    db = SessionLocal()
-    try:
-        tenant_row = db.execute(
-            text("SELECT * FROM lookup_tenant_by_slug(:slug)"),
-            {"slug": body.tenant_slug},
-        ).mappings().first()
-        if tenant_row is None:
+def register(body: RegisterRequest, payload: AdminUser, db: RLSSession) -> UserOut:
+    """Admins add users to their own tenant; platform admins can name another one."""
+    tenant_id = UUID(payload.tenant_id)
+    if body.tenant_slug:
+        # RLS hides other tenants from everyone but platform admins.
+        tenant = db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug)).scalar_one_or_none()
+        if tenant is None:
             raise HTTPException(status_code=404, detail="Tenant not found")
+        tenant_id = tenant.id
 
-        existing = lookup_user_row(db, body.email)
-        if existing:
-            raise HTTPException(status_code=409, detail="Email already registered")
+    if lookup_user_row(db, body.email):
+        raise HTTPException(status_code=409, detail="Email already registered")
 
-        tenant_id = tenant_row["id"]
-        apply_rls_context(db, tenant_id=tenant_id, role="admin", is_platform_admin=True)
-        user = User(
-            tenant_id=tenant_id,
-            email=body.email.lower(),
-            full_name=body.full_name,
-            hashed_password=hash_password(body.password),
-            role=body.role,
-            is_platform_admin=False,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-        return UserOut.model_validate(user)
-    finally:
-        db.close()
+    user = User(
+        tenant_id=tenant_id,
+        email=body.email.lower(),
+        full_name=body.full_name,
+        hashed_password=hash_password(body.password),
+        role=body.role,
+        is_platform_admin=False,
+    )
+    db.add(user)
+    db.flush()
+    db.refresh(user)
+    return UserOut.model_validate(user)
 
 
 @router.get("/me", response_model=UserOut)
