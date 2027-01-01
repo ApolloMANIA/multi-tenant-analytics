@@ -139,7 +139,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 export DATABASE_URL=postgresql+psycopg2://app_user:app_user_secret@localhost:5432/analytics
-export JWT_SECRET=dev
+export JWT_SECRET=$(openssl rand -hex 32)
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -148,6 +148,8 @@ cd frontend && npm install && npm run dev
 ```
 
 Copy `.env.example` for optional overrides.
+
+The API refuses to start without a private `JWT_SECRET`. Docker Compose makes a random one on each start unless you set it, so set it in `.env` to stay signed in across restarts.
 
 ---
 

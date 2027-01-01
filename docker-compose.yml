@@ -29,8 +29,15 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://app_user:app_user_secret@db:5432/analytics
       REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: local-dev-jwt-secret-change-in-prod
+      JWT_SECRET: ${JWT_SECRET:-}
       CORS_ORIGINS: http://localhost:5173,http://localhost:3000,http://localhost
+    # Without a JWT_SECRET, each start makes a random one, so restarting signs everyone out.
+    command:
+      - sh
+      - -c
+      - |
+        export JWT_SECRET="$${JWT_SECRET:-$$(python -c 'import secrets; print(secrets.token_hex(32))')}"
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
     depends_on:
